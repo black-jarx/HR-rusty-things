@@ -17,13 +17,23 @@ const costCenters = ['مشترك', 'ليز', 'بغداد', 'شعلة بغداد'
 const departments = ['الادارة', 'الاشراف', 'المندوبين', 'الحراس (ليلي او نهاري)', 'الحسابات', 'العمال', 'الآليات', 'المخزن'];
 const statuses = ['متوفرة', 'قيد العمل', 'صيانة'];
 const optionEn = {
+  'تبديل زيت': 'Oil change', 'إطارات': 'Tires', 'تصليح': 'Repair', 'وقود': 'Fuel', 'أخرى': 'Other',
   'مشترك': 'Shared', 'ليز': 'Lease', 'بغداد': 'Baghdad', 'شعلة بغداد': 'Shula Baghdad',
   'الادارة': 'Administration', 'الاشراف': 'Supervision', 'المندوبين': 'Representatives',
   'الحراس (ليلي او نهاري)': 'Guards', 'الحسابات': 'Accounting', 'العمال': 'Workers',
   'الآليات': 'Machinery', 'المخزن': 'Warehouse', 'متوفرة': 'Available', 'قيد العمل': 'In use', 'صيانة': 'Maintenance',
 };
 
+const serviceKinds = ['تبديل زيت', 'إطارات', 'تصليح', 'وقود', 'أخرى'];
+
 const schema = {
+  'services': [
+    F('vehicleId', 'العجلة', 'Vehicle', type: 'vehicle', required: true),
+    F('date', 'التاريخ', 'Date', type: 'date', required: true),
+    F('kind', 'نوع الخدمة', 'Service', type: 'select', options: serviceKinds, required: true),
+    F('cost', 'الكلفة', 'Cost', type: 'num'),
+    F('notes', 'ملاحظات', 'Notes', type: 'multi'),
+  ],
   'employees': [
     F('name', 'اسم الموظف', 'Name', required: true),
     F('fingerprintCode', 'كود البصمة', 'Fingerprint code'),
@@ -65,6 +75,7 @@ class Bucket {
 }
 
 const buckets = {
+  'services': <Bucket>[],
   'employees': [
     Bucket('photo', 'الصورة الشخصية', 'Profile photo', true),
     Bucket('licensePhoto', 'إجازة السوق', 'Driver license', true),
@@ -113,7 +124,7 @@ DateTime today0() {
 
 class Store extends ChangeNotifier {
   late Database db;
-  final data = <String, List<Rec>>{'employees': [], 'vehicles': []};
+  final data = <String, List<Rec>>{'services': [], 'employees': [], 'vehicles': []};
   final prefs = <String, String>{'lang': 'ar', 'theme': 'light', 'currency': 'د.ع'};
 
   bool get ar => prefs['lang'] == 'ar';
@@ -125,19 +136,33 @@ class Store extends ChangeNotifier {
   Future<void> open() async {
     sqfliteFfiInit();
     final dir = await getApplicationSupportDirectory();
-    db = await databaseFactoryFfi.openDatabase(p.join(dir.path, 'fleet.db'),
+    final file = File(p.join(dir.path, 'fleet.db'));
+    // Daily safety copy, newest seven kept.
+    if (await file.exists()) {
+      final folder = await Directory(p.join(dir.path, 'backups')).create();
+      final copy = p.join(folder.path, 'fleet_${today0().toIso8601String().substring(0, 10)}.db');
+      if (!await File(copy).exists()) await file.copy(copy);
+      final old = folder.listSync().whereType<File>().toList()..sort((a, b) => b.path.compareTo(a.path));
+      for (final f in old.skip(7)) {
+        await f.delete();
+      }
+    }
+    Future<void> create(Database d, String table) {
+      final cols = schema[table]!.map((f) => '"${f.key}" ${f.type == 'num' ? 'REAL' : 'TEXT'}').join(', ');
+      return d.execute('CREATE TABLE $table (id TEXT PRIMARY KEY, $cols${table == 'vehicles' ? ', assignedTo TEXT' : ''})');
+    }
+    db = await databaseFactoryFfi.openDatabase(file.path,
         options: OpenDatabaseOptions(
-            version: 1,
+            version: 2,
             onCreate: (d, _) async {
-              for (final e in schema.entries) {
-                final cols = e.value.map((f) => '"${f.key}" ${f.type == 'num' ? 'REAL' : 'TEXT'}').join(', ');
-                final extra = e.key == 'vehicles' ? ', assignedTo TEXT' : '';
-                await d.execute('CREATE TABLE ${e.key} (id TEXT PRIMARY KEY, $cols$extra)');
+              for (final table in schema.keys) {
+                await create(d, table);
               }
               await d.execute('CREATE TABLE photos (id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT, bucket TEXT, bytes BLOB)');
               await d.execute('CREATE INDEX photos_owner ON photos(owner, bucket)');
               await d.execute('CREATE TABLE prefs (key TEXT PRIMARY KEY, value TEXT)');
-            }));
+            },
+            onUpgrade: (d, _, __) => create(d, 'services')));
     for (final r in await db.query('prefs')) {
       prefs['${r['key']}'] = '${r['value']}';
     }
@@ -160,6 +185,13 @@ class Store extends ChangeNotifier {
 
   String assignee(Rec v) => '${find('employees', v['assignedEmployeeId'])?['name'] ?? v['assignedTo'] ?? ''}';
 
+  String display(F f, Rec r, {bool raw = false}) {
+    if (f.type == 'employee') return assignee(r);
+    if (f.type == 'vehicle') return '${find('vehicles', r[f.key])?['plateNumber'] ?? ''}';
+    if (f.type == 'num') return raw ? '${r[f.key]}' : money(r[f.key] as num);
+    return opt('${r[f.key] ?? ''}');
+  }
+
   Future<void> save(String table, Rec row) async {
     final r = clean(table, row);
     if (table == 'vehicles') r['assignedTo'] = find('employees', r['assignedEmployeeId'])?['name'] ?? r['assignedTo'];
@@ -172,6 +204,7 @@ class Store extends ChangeNotifier {
     await db.transaction((tx) async {
       await tx.delete(table, where: 'id = ?', whereArgs: [id]);
       await tx.delete('photos', where: 'owner = ?', whereArgs: [id]);
+      if (table == 'vehicles') await tx.delete('services', where: 'vehicleId = ?', whereArgs: [id]);
     });
     await reload();
   }
@@ -260,7 +293,7 @@ class Store extends ChangeNotifier {
     final lines = [
       fields.map((f) => cell(t(f.ar, f.en))).join(','),
       for (final r in data[table]!)
-        fields.map((f) => cell(f.type == 'employee' ? assignee(r) : r[f.key])).join(','),
+        fields.map((f) => cell(display(f, r, raw: true))).join(','),
     ];
     await File(path).writeAsString('\uFEFF${lines.join('\r\n')}');
   }

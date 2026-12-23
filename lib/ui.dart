@@ -2,6 +2,7 @@ import 'package:file_selector/file_selector.dart';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'data.dart';
+import 'shell.dart';
 
 const _images = XTypeGroup(label: 'Images', extensions: ['jpg', 'jpeg', 'png', 'webp', 'bmp']);
 
@@ -24,162 +25,11 @@ Future<bool> confirm(BuildContext context, String message) async =>
     ) ??
     false;
 
-String titleOf(String table, Rec r) => '${r[table == 'employees' ? 'name' : 'plateNumber']}';
-
-String subtitleOf(String table, Rec r) {
-  if (table == 'employees') {
-    final total = (r['salaryNominal'] as num) + (r['salaryAllowances'] as num);
-    return '${store.opt('${r['department']}')} • ${store.opt('${r['costCenter']}')} • ${r['fingerprintCode']}\n${r['phone']} • ${store.money(total)}';
+Future<void> edit(BuildContext context, String table, [Rec? row, Rec? preset]) async {
+  if (table == 'services' && store.data['vehicles']!.isEmpty) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(store.t('أضف عجلة أولاً', 'Add a vehicle first'))));
+    return;
   }
-  final d = daysLeft(r['regExpiryDate']);
-  final reg = d == null
-      ? store.t('بدون تاريخ', 'No date')
-      : d < 0
-          ? store.t('منتهية', 'Expired')
-          : d <= 60
-              ? store.t('تنتهي خلال $d يوم', 'Expires in $d days')
-              : store.t('سارية', 'Valid');
-  return '${r['type']} • ${store.opt('${r['status']}')} • $reg\n${store.assignee(r)}';
-}
-
-bool expiring(Object? date) => (daysLeft(date) ?? 999) <= 60;
-
-Widget tile(BuildContext context, String table, Rec r) => Card(
-      child: ListTile(
-        isThreeLine: true,
-        leading: CircleAvatar(child: Icon(table == 'employees' ? Icons.person : Icons.directions_car)),
-        title: Text(titleOf(table, r)),
-        subtitle: Text(subtitleOf(table, r)),
-        onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => Detail(table, r['id']!))),
-      ),
-    );
-
-class Home extends StatefulWidget {
-  const Home({super.key});
-  @override
-  State<Home> createState() => _HomeState();
-}
-
-class _HomeState extends State<Home> {
-  int tab = 0;
-  @override
-  Widget build(BuildContext context) => ListenableBuilder(
-        listenable: store,
-        builder: (context, _) {
-          final items = [
-            (Icons.dashboard, store.t('الرئيسية', 'Dashboard')),
-            (Icons.people, store.t('الموظفين', 'Employees')),
-            (Icons.directions_car, store.t('العجلات', 'Vehicles')),
-            (Icons.settings, store.t('الحفظ والإعدادات', 'Backup & settings')),
-          ];
-          return Scaffold(
-            body: Row(children: [
-              NavigationRail(
-                selectedIndex: tab,
-                labelType: NavigationRailLabelType.all,
-                onDestinationSelected: (i) => setState(() => tab = i),
-                destinations: [for (final (icon, label) in items) NavigationRailDestination(icon: Icon(icon), label: Text(label))],
-              ),
-              const VerticalDivider(width: 1),
-              Expanded(
-                child: switch (tab) {
-                  0 => const Dashboard(),
-                  1 => const Records('employees', key: ValueKey(1)),
-                  2 => const Records('vehicles', key: ValueKey(2)),
-                  _ => const Settings(),
-                },
-              ),
-            ]),
-          );
-        },
-      );
-}
-
-class Dashboard extends StatelessWidget {
-  const Dashboard({super.key});
-  @override
-  Widget build(BuildContext context) {
-    final emps = store.data['employees']!, vehs = store.data['vehicles']!;
-    Widget stat(String label, int value) => SizedBox(
-          width: 190,
-          child: Card(child: ListTile(title: Text(label), subtitle: Text('$value', style: Theme.of(context).textTheme.headlineMedium))),
-        );
-    Widget heading(String text) => Padding(padding: const EdgeInsets.only(top: 20, bottom: 8), child: Text(text, style: Theme.of(context).textTheme.titleLarge));
-    return ListView(padding: const EdgeInsets.all(20), children: [
-      Wrap(children: [
-        stat(store.t('الموظفين', 'Employees'), emps.length),
-        stat(store.t('العجلات', 'Vehicles'), vehs.length),
-        stat(store.t('عجلات متوفرة', 'Available'), vehs.where((v) => v['status'] == statuses.first).length),
-        stat(store.t('سنويات منتهية/قريبة', 'Registrations due'), vehs.where((v) => expiring(v['regExpiryDate'])).length),
-        stat(store.t('إجازات سوق منتهية/قريبة', 'Licenses due'), emps.where((e) => expiring(e['licenseExpiry'])).length),
-        stat(store.t('بدون كود بصمة', 'No fingerprint'), emps.where((e) => e['fingerprintCode'] == '').length),
-      ]),
-      heading(store.t('حسب مراكز الكلفة', 'By cost center')),
-      Wrap(children: [for (final c in costCenters) stat(store.opt(c), emps.where((e) => e['costCenter'] == c).length)]),
-      heading(store.t('سنويات تحتاج متابعة', 'Vehicles needing renewal')),
-      for (final v in vehs.where((v) => expiring(v['regExpiryDate']))) tile(context, 'vehicles', v),
-    ]);
-  }
-}
-
-class Records extends StatefulWidget {
-  final String table;
-  const Records(this.table, {super.key});
-  @override
-  State<Records> createState() => _RecordsState();
-}
-
-class _RecordsState extends State<Records> {
-  String query = '';
-  final filters = <String, String>{};
-  @override
-  Widget build(BuildContext context) {
-    final emp = widget.table == 'employees';
-    final rows = store.data[widget.table]!.where((r) {
-      final text = [...r.values, if (!emp) store.assignee(r)].join(' ').toLowerCase();
-      return text.contains(query.toLowerCase()) && filters.entries.every((f) => f.value.isEmpty || '${r[f.key]}'.contains(f.value));
-    }).toList();
-    Widget filter(String key, String all, List<String> options) => Padding(
-          padding: const EdgeInsetsDirectional.only(start: 12),
-          child: DropdownButton<String>(
-            value: filters[key] ?? '',
-            items: [
-              DropdownMenuItem(value: '', child: Text(all)),
-              for (final o in options) DropdownMenuItem(value: o, child: Text(store.opt(o))),
-            ],
-            onChanged: (v) => setState(() => filters[key] = v!),
-          ),
-        );
-    return Scaffold(
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => edit(context, widget.table),
-        icon: const Icon(Icons.add),
-        label: Text(emp ? store.t('موظف جديد', 'New employee') : store.t('عجلة جديدة', 'New vehicle')),
-      ),
-      body: Column(children: [
-        Padding(
-          padding: const EdgeInsets.all(12),
-          child: Row(children: [
-            Expanded(child: TextField(decoration: InputDecoration(prefixIcon: const Icon(Icons.search), hintText: store.t('بحث', 'Search')), onChanged: (v) => setState(() => query = v))),
-            if (emp) ...[
-              filter('costCenter', store.t('كل المراكز', 'All centers'), costCenters),
-              filter('department', store.t('كل الأقسام', 'All departments'), departments),
-              filter('shift', store.t('كل الشفتات', 'All shifts'), const ['صباحي', 'مسائي']),
-            ] else
-              filter('status', store.t('كل الحالات', 'All statuses'), statuses),
-          ]),
-        ),
-        Expanded(
-          child: rows.isEmpty
-              ? Center(child: Text(store.t('لا توجد نتائج', 'No results')))
-              : ListView(padding: const EdgeInsets.fromLTRB(12, 0, 12, 90), children: [for (final r in rows) tile(context, widget.table, r)]),
-        ),
-      ]),
-    );
-  }
-}
-
-Future<void> edit(BuildContext context, String table, [Rec? row]) async {
   if (table == 'vehicles' && store.data['employees']!.isEmpty) {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(store.t('أضف موظفاً أولاً', 'Add an employee first'))));
     return;
@@ -190,20 +40,32 @@ Future<void> edit(BuildContext context, String table, [Rec? row]) async {
     'id': '${table.substring(0, 3)}_${DateTime.now().millisecondsSinceEpoch}',
     if (table == 'employees') ...{'startDate': today, 'costCenter': costCenters.first, 'department': departments.first},
     if (table == 'vehicles') 'status': statuses.first,
+    if (table == 'services') ...{'date': today, 'kind': serviceKinds.first},
+    ...?preset,
     ...?row,
   };
   final controllers = {
     for (final f in schema[table]!)
-      if (f.type != 'select' && f.type != 'employee') f.key: TextEditingController(text: values[f.key] == 0 ? '' : '${values[f.key] ?? ''}'.replaceFirst(RegExp(f.type == 'num' ? r'\.0$' : r'(?!)'), '')),
+      if (!const ['select', 'employee', 'vehicle'].contains(f.type)) f.key: TextEditingController(text: values[f.key] == 0 ? '' : '${values[f.key] ?? ''}'.replaceFirst(RegExp(f.type == 'num' ? r'\.0$' : r'(?!)'), '')),
   };
 
   Widget field(BuildContext c, F f) {
     final label = '${store.t(f.ar, f.en)}${f.required ? ' *' : ''}';
-    String? check(Object? v) => f.required && '${v ?? ''}'.trim().isEmpty ? store.t('مطلوب', 'Required') : null;
-    if (f.type == 'select' || f.type == 'employee') {
+    String? check(Object? v) {
+      final text = '${v ?? ''}'.trim();
+      if (f.required && text.isEmpty) return store.t('مطلوب', 'Required');
+      final unique = f.key == 'fingerprintCode' || f.key == 'plateNumber';
+      if (unique && text.isNotEmpty && store.data[table]!.any((r) => r[f.key] == text && r['id'] != values['id'])) {
+        return store.t('مستخدم مسبقاً', 'Already used');
+      }
+      return null;
+    }
+    if (const ['select', 'employee', 'vehicle'].contains(f.type)) {
       final choices = f.type == 'select'
           ? {for (final o in f.options) o: store.opt(o)}
-          : {for (final e in store.data['employees']!) '${e['id']}': '${e['name']}'};
+          : {
+              for (final e in store.data['${f.type}s']!) '${e['id']}': '${e[f.type == 'employee' ? 'name' : 'plateNumber']}'
+            };
       return DropdownButtonFormField<String>(
         isExpanded: true,
         initialValue: choices.containsKey(values[f.key]) ? '${values[f.key]}' : null,
@@ -238,9 +100,14 @@ Future<void> edit(BuildContext context, String table, [Rec? row]) async {
     barrierDismissible: false,
     builder: (c) => AlertDialog(
       content: SizedBox(
-        width: 520,
+        width: 580,
         child: SingleChildScrollView(
-          child: Form(key: form, child: Column(children: [for (final f in schema[table]!) Padding(padding: const EdgeInsets.only(bottom: 8), child: field(c, f))])),
+          child: Form(
+            key: form,
+            child: Wrap(spacing: 12, runSpacing: 12, children: [
+              for (final f in schema[table]!) SizedBox(width: f.type == 'multi' ? 572 : 280, child: field(c, f)),
+            ]),
+          ),
         ),
       ),
       actions: [
@@ -272,33 +139,40 @@ class Detail extends StatelessWidget {
         builder: (context, _) {
           final r = store.find(table, id);
           if (r == null) return Scaffold(appBar: AppBar());
-          String show(F f) {
-            if (f.type == 'employee') return store.assignee(r);
-            if (f.type == 'num') return store.money(r[f.key] as num);
-            return '${r[f.key]}'.isEmpty ? '—' : store.opt('${r[f.key]}');
-          }
-
-          return Scaffold(
-            appBar: AppBar(title: Text(titleOf(table, r)), actions: [
-              IconButton(icon: const Icon(Icons.edit), tooltip: store.t('تعديل', 'Edit'), onPressed: () => edit(context, table, r)),
-              IconButton(
-                icon: const Icon(Icons.delete),
-                tooltip: store.t('حذف', 'Delete'),
-                onPressed: () async {
-                  if (!await confirm(context, store.t('حذف السجل وجميع صوره؟', 'Delete this record and its photos?'))) return;
-                  await store.remove(table, id);
-                  if (context.mounted) Navigator.pop(context);
-                },
+          final emp = table == 'employees';
+          return DefaultTabController(
+            length: 3,
+            child: Scaffold(
+              appBar: AppBar(
+                title: Text('${r[emp ? 'name' : 'plateNumber']}'),
+                actions: [
+                  FilledButton.tonalIcon(icon: const Icon(Icons.edit), label: Text(store.t('تعديل', 'Edit')), onPressed: () => edit(context, table, r)),
+                  IconButton(
+                    icon: const Icon(Icons.delete),
+                    onPressed: () async {
+                      if (!await confirm(context, store.t('حذف السجل وجميع ملحقاته؟', 'Delete this record and everything attached?'))) return;
+                      await store.remove(table, id);
+                      if (context.mounted) Navigator.pop(context);
+                    },
+                  ),
+                ],
+                bottom: TabBar(tabs: [
+                  Tab(text: store.t('المعلومات', 'Details')),
+                  Tab(text: store.t('الصور والوثائق', 'Photos & documents')),
+                  Tab(text: emp ? store.t('العجلات', 'Vehicles') : store.t('سجل الخدمة', 'Service log')),
+                ]),
               ),
-            ]),
-            body: ListView(padding: const EdgeInsets.all(20), children: [
-              Wrap(children: [
-                for (final f in schema[table]!) SizedBox(width: 260, child: ListTile(title: Text(store.t(f.ar, f.en)), subtitle: SelectableText(show(f)))),
+              body: TabBarView(children: [
+                ListView(padding: const EdgeInsets.all(24), children: [
+                  Wrap(spacing: 12, runSpacing: 12, children: [
+                    for (final f in schema[table]!)
+                      SizedBox(width: 280, child: Card(child: ListTile(title: Text(store.t(f.ar, f.en), style: Theme.of(context).textTheme.labelMedium), subtitle: SelectableText(store.display(f, r))))),
+                  ]),
+                ]),
+                ListView(padding: const EdgeInsets.all(24), children: [for (final b in buckets[table]!) Gallery(id, b)]),
+                Records(emp ? 'vehicles' : 'services', ownerKey: emp ? 'assignedEmployeeId' : 'vehicleId', ownerId: id),
               ]),
-              if (table == 'employees')
-                for (final v in store.data['vehicles']!.where((v) => v['assignedEmployeeId'] == id)) tile(context, 'vehicles', v),
-              for (final b in buckets[table]!) Gallery(id, b),
-            ]),
+            ),
           );
         },
       );
